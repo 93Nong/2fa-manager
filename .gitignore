@@ -4,7 +4,6 @@ src-tauri/target/
 src-tauri/gen/
 build/
 dist/
-*.exe
 *.zip
 
 # local account data — never commit

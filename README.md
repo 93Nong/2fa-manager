@@ -35,6 +35,24 @@ exe 约 3 MB，免安装、断网可用，数据只存在本机。
 首次打开未签名的 exe 时，Windows SmartScreen 可能拦截，
 点「更多信息」→「仍要运行」即可。
 
+## 直接使用（推荐：git clone）
+
+仓库根目录附带现成的 `2FA-Manager.exe`，clone 下来双击即可使用，
+不需要安装 Rust，也不会触发 SmartScreen 拦截：
+
+```bash
+git clone https://github.com/93Nong/2fa-manager.git
+cd 2fa-manager
+# 双击 2FA-Manager.exe
+```
+
+更新时在该目录执行 `git pull` 即可，`data.json`（你的账号数据）
+已被 .gitignore 排除，不会被覆盖或上传。
+
+注意：不要用 GitHub 页面上的 Code → Download ZIP 下载，
+浏览器下载的 exe 会带「来自互联网」标记，首次打开会被
+SmartScreen 拦截（点「更多信息」→「仍要运行」可放行）。
+
 ## 从源码构建
 
 需要 Rust 工具链。图标文件以 base64 文本形式存放在
