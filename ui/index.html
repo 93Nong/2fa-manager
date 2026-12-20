@@ -139,6 +139,11 @@
   .field label .req{color:var(--red)}
   .field input,.field textarea{width:100%;background:#14120f;border:1px solid var(--border);border-radius:var(--radius-s);color:var(--text);padding:10px 13px;font-size:14px}
   .field textarea{resize:vertical;min-height:64px}
+  .field .platform-row{display:flex;gap:9px}
+  .field .platform-row input{flex:1;min-width:0}
+  .field select{width:160px;flex:none;background:#14120f;border:1px solid var(--border);border-radius:var(--radius-s);color:var(--text);padding:10px 10px;font-size:14px;cursor:pointer}
+  .field select:disabled{opacity:.5;cursor:not-allowed}
+  .field select:focus-visible{outline:2px solid var(--green);outline-offset:1px}
   .field .with-eye{position:relative}
   .field .with-eye input{padding-right:44px;font-family:var(--mono)}
   .field .with-eye .icon-btn{position:absolute;right:6px;top:50%;transform:translateY(-50%)}
@@ -222,7 +227,10 @@
     <h2 id="editTitle"></h2>
     <div class="field">
       <label>类型 / 平台</label>
-      <input id="fPlatform" type="text" placeholder="如 Google、GitHub（同平台自动归为一组）" list="platformList" autocomplete="off">
+      <div class="platform-row">
+        <input id="fPlatform" type="text" placeholder="如 Google、GitHub（同平台自动归为一组）" list="platformList" autocomplete="off">
+        <select id="fPlatformSelect" title="选择现有平台"><option value="">选择现有平台</option></select>
+      </div>
       <datalist id="platformList"></datalist>
     </div>
     <div class="field">
@@ -736,8 +744,19 @@ function openEdit(a, prefill) {
   $('fNote').value = src.note || '';
   $('fAccountError').style.display = 'none';
   $('fSecretError').style.display = 'none';
-  const platforms = [...new Set(accounts.map((x) => (x.platform || '').trim()).filter(Boolean))];
+  const counts = new Map();
+  for (const x of accounts) {
+    const p = (x.platform || '').trim();
+    if (p) counts.set(p, (counts.get(p) || 0) + 1);
+  }
+  const platforms = [...counts.keys()].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
   $('platformList').innerHTML = platforms.map((p) => '<option value="' + esc(p) + '">').join('');
+  const sel = $('fPlatformSelect');
+  sel.innerHTML = platforms.length
+    ? '<option value="">选择现有平台</option>' + platforms.map((p) => '<option value="' + esc(p) + '">' + esc(p) + '（' + counts.get(p) + '）</option>').join('')
+    : '<option value="">暂无现有平台</option>';
+  sel.value = '';
+  sel.disabled = !platforms.length;
   $('editOverlay').className = 'overlay show';
   setTimeout(() => $(src.account ? 'fPassword' : 'fAccount').focus(), 30);
 }
@@ -964,6 +983,10 @@ function init() {
     });
   });
 
+  $('fPlatformSelect').addEventListener('change', (e) => {
+    if (e.target.value) $('fPlatform').value = e.target.value;
+    e.target.value = '';
+  });
   $('editCancelBtn').addEventListener('click', closeEdit);
   $('editSaveBtn').addEventListener('click', saveEdit);
   $('editOverlay').addEventListener('click', (e) => { if (e.target === $('editOverlay')) closeEdit(); });
