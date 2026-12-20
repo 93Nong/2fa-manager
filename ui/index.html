@@ -91,6 +91,8 @@
   tbody tr:last-child td{border-bottom:none}
   tbody tr:hover{background:rgba(255,255,255,.025)}
   td.account{font-weight:600;max-width:260px;overflow:hidden;text-overflow:ellipsis}
+  .account-cell{display:flex;align-items:center;gap:4px}
+  .account-cell .val{overflow:hidden;text-overflow:ellipsis;min-width:0}
   td.note{color:var(--muted);max-width:200px;overflow:hidden;text-overflow:ellipsis}
   .secret-cell{display:flex;align-items:center;gap:4px;font-family:var(--mono);font-size:13px}
   .secret-cell .val{max-width:190px;overflow:hidden;text-overflow:ellipsis;letter-spacing:.4px}
@@ -614,7 +616,8 @@ function render() {
     const rows = g.rows.map((a) =>
       '<tr>' +
       '<td><input type="checkbox" data-action="select" data-id="' + a.id + '"' + (selected.has(a.id) ? ' checked' : '') + '></td>' +
-      '<td class="account" title="' + esc(a.account) + '">' + esc(a.account) + '</td>' +
+      '<td class="account"><div class="account-cell"><span class="val" title="' + esc(a.account) + '">' + esc(a.account) + '</span>' +
+      '<button class="icon-btn" data-action="copy-field" data-id="' + a.id + '" data-field="account" title="复制账号">' + icon('copy') + '</button></div></td>' +
       '<td>' + secretCell(a, 'password', '密码') + '</td>' +
       '<td>' + secretCell(a, 'secret', '密钥') + '</td>' +
       '<td>' + codeCell(a) + '</td>' +
@@ -912,7 +915,7 @@ document.addEventListener('click', async (event) => {
   }
   else if (action === 'copy-field' && a) {
     const field = el.getAttribute('data-field');
-    await copyText(a[field] || '', field === 'password' ? '已复制密码' : '已复制密钥');
+    await copyText(a[field] || '', field === 'account' ? '已复制账号' : field === 'password' ? '已复制密码' : '已复制密钥');
   }
   else if (action === 'get-code' && a) {
     await fetchCodeFor(a);
