@@ -43,20 +43,22 @@
   .btn:focus-visible,.icon-btn:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--green);outline-offset:1px}
 
   /* 快速取码 */
-  .card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--border-soft);border-radius:var(--radius);padding:18px 20px;margin-bottom:18px}
-  .card h2{font-size:15px;font-weight:600;display:flex;align-items:center;gap:8px;margin-bottom:4px}
+  .card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--border-soft);border-radius:var(--radius);padding:14px 18px;margin-bottom:14px}
+  .card h2{font-size:15px;font-weight:600;display:flex;align-items:center;gap:8px;margin-bottom:2px;line-height:1.35}
   .card h2 svg{width:17px;height:17px;color:var(--green)}
-  .card .hint{color:var(--muted);font-size:12.5px;margin-bottom:13px}
-  .quick-row{display:flex;gap:12px;flex-wrap:wrap;align-items:stretch}
-  .quick-input{flex:1 1 420px;display:flex;gap:9px}
-  .quick-input input{flex:1;background:#14120f;border:1px solid var(--border);border-radius:var(--radius-s);color:var(--text);padding:10px 14px;font-family:var(--mono);font-size:13.5px;min-height:42px}
+  .card .hint{color:var(--muted);font-size:12.5px;margin-bottom:10px;line-height:1.45}
+  .quick-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .quick-input{flex:1 1 420px;display:flex;gap:9px;align-items:center}
+  .quick-input input{flex:1;min-width:0;height:42px;background:#14120f;border:1px solid var(--border);border-radius:var(--radius-s);color:var(--text);padding:0 14px;font-family:var(--mono);font-size:13.5px}
+  .quick-input .btn{height:42px;flex:none}
   .quick-input input::placeholder{color:var(--faint);font-family:var(--sans)}
-  .quick-result{display:flex;align-items:center;gap:16px;background:#14120f;border:1px solid var(--border-soft);border-radius:var(--radius-s);padding:8px 16px;min-height:42px}
-  .quick-code{font-family:var(--mono);font-size:27px;font-weight:700;letter-spacing:3px;background:linear-gradient(90deg,var(--green2),var(--green));-webkit-background-clip:text;background-clip:text;color:transparent;min-width:150px;text-align:center}
+  .quick-result{display:flex;align-items:center;gap:12px;height:42px;background:#14120f;border:1px solid var(--border-soft);border-radius:var(--radius-s);padding:0 14px}
+  .quick-result .btn{height:34px;min-height:34px;padding:0 12px}
+  .quick-code{font-family:var(--mono);font-size:24px;line-height:1;font-weight:700;letter-spacing:3px;background:linear-gradient(90deg,var(--green2),var(--green));-webkit-background-clip:text;background-clip:text;color:transparent;min-width:150px;text-align:center}
   .quick-code.empty{background:none;color:var(--faint);font-size:15px;letter-spacing:1px;font-family:var(--sans);font-weight:400}
   .quick-code.warn{background:none;color:var(--amber)}
-  .ring{position:relative;width:38px;height:38px;flex:none}
-  .ring svg{transform:rotate(-90deg)}
+  .ring{position:relative;width:34px;height:34px;flex:none}
+  .ring svg{display:block;width:34px;height:34px;transform:rotate(-90deg)}
   .ring .num{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:12px;font-family:var(--mono);color:var(--muted)}
   .quick-error{color:var(--red);font-size:13px;margin-top:10px;display:none}
 
@@ -180,8 +182,8 @@
         <button class="btn primary" id="quickQueryBtn">查询</button>
       </div>
       <div class="quick-result">
-        <div class="ring" id="quickRing" style="visibility:hidden">
-          <svg width="38" height="38" viewBox="0 0 38 38">
+        <div class="ring" id="quickRing" style="display:none">
+          <svg width="34" height="34" viewBox="0 0 38 38">
             <circle cx="19" cy="19" r="16" fill="none" stroke="#322d25" stroke-width="3.5"/>
             <circle id="quickRingArc" cx="19" cy="19" r="16" fill="none" stroke="#2fbf8f" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="100.5" stroke-dashoffset="0"/>
           </svg>
@@ -683,7 +685,7 @@ function paintQuick() {
   if (!quick || !quick.code) {
     codeEl.textContent = '暂无动态码';
     codeEl.className = 'quick-code empty';
-    $('quickRing').style.visibility = 'hidden';
+    $('quickRing').style.display = 'none';
     $('quickCopyBtn').style.display = 'none';
     $('quickSaveBtn').style.display = 'none';
     return;
@@ -691,7 +693,7 @@ function paintQuick() {
   const warn = quick.remaining <= 5;
   codeEl.textContent = quick.code;
   codeEl.className = 'quick-code' + (warn ? ' warn' : '');
-  $('quickRing').style.visibility = 'visible';
+  $('quickRing').style.display = '';
   $('quickRingNum').textContent = quick.remaining;
   const arc = $('quickRingArc');
   const circumference = 100.5;
@@ -1009,6 +1011,7 @@ function init() {
     if (e.key === 'Escape') { closeEdit(); closeConfirm(); }
   });
 
+  paintQuick();
   loadAccounts();
   setInterval(refreshFetchedCodes, 250);
 }
