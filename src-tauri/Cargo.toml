@@ -1,0 +1,33 @@
+[package]
+name = "twofa-manager"
+version = "1.0.0"
+edition = "2021"
+description = "2FA 账号管理（Windows 小体积版）"
+
+[lib]
+name = "twofa_manager_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "twofa-manager"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+rfd = "0.18"
+clipboard-win = "5"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

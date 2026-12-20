@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"主窗口默认权限（仅核心命令，业务命令为应用自有命令）","identifier":"default","permissions":["core:default"],"windows":["main"]}

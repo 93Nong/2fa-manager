@@ -1,0 +1,17 @@
+# build output
+target/
+src-tauri/target/
+src-tauri/gen/
+build/
+dist/
+*.exe
+*.zip
+
+# local account data — never commit
+data.json
+data.json.bak
+*.bak
+
+# misc
+node_modules/
+.DS_Store

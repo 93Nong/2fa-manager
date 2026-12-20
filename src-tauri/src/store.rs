@@ -1,0 +1,323 @@
+//! 数据存放逻辑，与 Electron 版 data-store.js 完全同格式、同行为：
+//! - 优先存 exe 同目录 data.json；同目录不可写时回退用户数据目录。
+//! - 原子写（临时文件 + 改名），覆盖前把旧 data.json 备份为 data.json.bak
+//!   （仅当旧文件可正常解析时，避免损坏文件冲掉好备份）。
+//! - data.json 损坏时自动从 data.json.bak 恢复；两者都坏则以空列表打开且不覆盖原文件。
+//! - 文件格式：{"version":1,"accounts":[{id,platform,account,password,secret,note,createdAt,updatedAt}]}
+//!   旧版 data.json 拷到新版 exe 旁边即可直接使用。
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const DATA_FILE: &str = "data.json";
+pub const BACKUP_FILE: &str = "data.json.bak";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub id: String,
+    pub platform: String,
+    pub account: String,
+    pub password: String,
+    pub secret: String,
+    pub note: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadResult {
+    pub accounts: Vec<Account>,
+    pub data_path: String,
+    pub recovered: bool,
+    pub corrupted: bool,
+    pub source: String,
+}
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn is_writable_dir(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".2fa-write-test-{}", std::process::id()));
+    let ok = fs::write(&probe, b"ok").is_ok();
+    let _ = fs::remove_file(&probe);
+    ok
+}
+
+/// 决定数据目录：portable_dir（exe 同目录）可写就用它，否则 fallback_dir。
+/// 返回 (目录, 来源标识 "portable" / "userData")，与 Electron 版一致。
+pub fn resolve_data_dir(portable_dir: Option<&Path>, fallback_dir: &Path) -> (PathBuf, &'static str) {
+    if let Some(dir) = portable_dir {
+        if is_writable_dir(dir) {
+            return (dir.to_path_buf(), "portable");
+        }
+    }
+    let _ = fs::create_dir_all(fallback_dir);
+    (fallback_dir.to_path_buf(), "userData")
+}
+
+fn str_field(v: &Value) -> String {
+    match v.as_str() {
+        Some(s) => s.chars().take(4096).collect(),
+        None => String::new(),
+    }
+}
+
+fn gen_id() -> String {
+    // 与前端 uid() 同风格：'a' + 时间36进制 + 随机36进制
+    let t = now_ms();
+    let mut x = (t as u64) ^ ((std::process::id() as u64) << 32);
+    // xorshift 取随机段
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    format!("a{:x}{:x}", t, x & 0xffff_ffff)
+}
+
+/// 清洗任意 JSON 输入为合法账号列表（与 Electron 版 sanitizeAccounts 同规则）。
+pub fn sanitize_accounts(input: &Value) -> Vec<Account> {
+    let arr = match input.as_array() {
+        Some(a) => a,
+        None => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for raw in arr {
+        if !raw.is_object() {
+            continue;
+        }
+        let account = str_field(&raw["account"]);
+        if account.is_empty() {
+            continue;
+        }
+        let id = str_field(&raw["id"]);
+        let ts = |k: &str| raw[k].as_i64().unwrap_or_else(now_ms);
+        out.push(Account {
+            id: if id.is_empty() { gen_id() } else { id },
+            platform: str_field(&raw["platform"]),
+            account,
+            password: str_field(&raw["password"]),
+            secret: str_field(&raw["secret"]),
+            note: str_field(&raw["note"]),
+            created_at: ts("createdAt"),
+            updated_at: ts("updatedAt"),
+        });
+        if out.len() >= 10000 {
+            break;
+        }
+    }
+    out
+}
+
+pub fn parse_data_text(text: &str) -> Result<Vec<Account>, String> {
+    let parsed: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if parsed.is_array() {
+        return Ok(sanitize_accounts(&parsed));
+    }
+    if let Some(accounts) = parsed.get("accounts") {
+        if accounts.is_array() {
+            return Ok(sanitize_accounts(accounts));
+        }
+    }
+    Err("数据格式不正确".to_string())
+}
+
+fn write_data_file(dir: &Path, accounts: &[Account], keep_backup: bool) -> Result<PathBuf, String> {
+    let data_path = dir.join(DATA_FILE);
+    let backup_path = dir.join(BACKUP_FILE);
+    let tmp_path = dir.join(format!("{}.tmp-{}", DATA_FILE, std::process::id()));
+    let payload = serde_json::to_string_pretty(&serde_json::json!({
+        "version": 1,
+        "accounts": accounts,
+    }))
+    .map_err(|e| e.to_string())?;
+
+    {
+        let mut f = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+        f.write_all(payload.as_bytes()).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    if !keep_backup && data_path.exists() {
+        // 只有旧文件能正常解析时才拿它当备份
+        if let Ok(old) = fs::read_to_string(&data_path) {
+            if parse_data_text(&old).is_ok() {
+                let _ = fs::copy(&data_path, &backup_path);
+            }
+        }
+    }
+    // Windows 上 rename 不能覆盖已存在文件，先删旧文件再改名；
+    // 旧内容已备份到 .bak，此处失败也能靠 .bak 恢复。
+    #[cfg(windows)]
+    {
+        if data_path.exists() {
+            let _ = fs::remove_file(&data_path);
+        }
+    }
+    fs::rename(&tmp_path, &data_path).map_err(|e| e.to_string())?;
+    Ok(data_path)
+}
+
+pub fn load_data(dir: &Path, source: &str) -> LoadResult {
+    let data_path = dir.join(DATA_FILE);
+    let backup_path = dir.join(BACKUP_FILE);
+    let main_exists = data_path.exists();
+    if main_exists {
+        if let Ok(text) = fs::read_to_string(&data_path) {
+            if let Ok(accounts) = parse_data_text(&text) {
+                return LoadResult {
+                    accounts,
+                    data_path: data_path.to_string_lossy().into_owned(),
+                    recovered: false,
+                    corrupted: false,
+                    source: source.to_string(),
+                };
+            }
+        }
+    }
+    if backup_path.exists() {
+        if let Ok(text) = fs::read_to_string(&backup_path) {
+            if let Ok(accounts) = parse_data_text(&text) {
+                let _ = write_data_file(dir, &accounts, true);
+                return LoadResult {
+                    accounts,
+                    data_path: data_path.to_string_lossy().into_owned(),
+                    recovered: true,
+                    corrupted: false,
+                    source: source.to_string(),
+                };
+            }
+        }
+    }
+    LoadResult {
+        accounts: Vec::new(),
+        data_path: data_path.to_string_lossy().into_owned(),
+        recovered: false,
+        corrupted: main_exists,
+        source: source.to_string(),
+    }
+}
+
+pub fn save_data(dir: &Path, accounts_json: &Value) -> Result<PathBuf, String> {
+    let clean = sanitize_accounts(accounts_json);
+    write_data_file(dir, &clean, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("2fa-store-test-{}-{}-{}", std::process::id(), tag, n));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sample() -> Value {
+        json!([
+            {"id":"a1","platform":"GitHub","account":"me@example.com","password":"pw","secret":"JBSWY3DPEHPK3PXP","note":"主号","createdAt":111,"updatedAt":222},
+            {"id":"a2","platform":"","account":"second","password":"","secret":"","note":"","createdAt":333,"updatedAt":444}
+        ])
+    }
+
+    #[test]
+    fn save_and_load_roundtrip_same_format() {
+        let dir = temp_dir("roundtrip");
+        let path = save_data(&dir, &sample()).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(v["accounts"][0]["createdAt"], 111);
+        let loaded = load_data(&dir, "portable");
+        assert_eq!(loaded.accounts.len(), 2);
+        assert_eq!(loaded.accounts[0].account, "me@example.com");
+        assert!(!loaded.recovered && !loaded.corrupted);
+        assert_eq!(loaded.source, "portable");
+    }
+
+    #[test]
+    fn electron_format_array_and_object_both_parse() {
+        // Electron 版格式：{version,accounts}；裸数组也兼容
+        let obj = r#"{"version":1,"accounts":[{"id":"x","platform":"Google","account":"u","password":"p","secret":"s","note":"n","createdAt":1,"updatedAt":2}]}"#;
+        assert_eq!(parse_data_text(obj).unwrap().len(), 1);
+        let arr = r#"[{"account":"u2","secret":"s"}]"#;
+        let rows = parse_data_text(arr).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].id.is_empty());
+        assert!(parse_data_text("{}").is_err());
+        assert!(parse_data_text("not json").is_err());
+    }
+
+    #[test]
+    fn backup_created_and_corruption_recovered() {
+        let dir = temp_dir("backup");
+        save_data(&dir, &sample()).unwrap();
+        // 第二次保存应生成 .bak（上一版内容）
+        save_data(&dir, &json!([{"account":"only","secret":"s"}])).unwrap();
+        assert!(dir.join(BACKUP_FILE).exists());
+        // 弄坏 data.json，应从 .bak 恢复出上一版 2 条
+        fs::write(dir.join(DATA_FILE), "{broken").unwrap();
+        let loaded = load_data(&dir, "portable");
+        assert!(loaded.recovered);
+        assert_eq!(loaded.accounts.len(), 2);
+        // 恢复后 data.json 已写回可解析
+        assert!(parse_data_text(&fs::read_to_string(dir.join(DATA_FILE)).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn both_corrupted_reports_corrupted_and_keeps_files() {
+        let dir = temp_dir("bothbad");
+        fs::write(dir.join(DATA_FILE), "xx").unwrap();
+        fs::write(dir.join(BACKUP_FILE), "yy").unwrap();
+        let loaded = load_data(&dir, "portable");
+        assert!(loaded.corrupted);
+        assert!(loaded.accounts.is_empty());
+        assert_eq!(fs::read_to_string(dir.join(DATA_FILE)).unwrap(), "xx");
+    }
+
+    #[test]
+    fn first_run_empty_and_sanitize_rules() {
+        let dir = temp_dir("first");
+        let loaded = load_data(&dir, "userData");
+        assert!(loaded.accounts.is_empty() && !loaded.corrupted && !loaded.recovered);
+        let cleaned = sanitize_accounts(&json!([
+            {"account":""},
+            {"nope":1},
+            "junk",
+            {"account":"ok","password":123,"secret":"s"}
+        ]));
+        assert_eq!(cleaned.len(), 1);
+        assert_eq!(cleaned[0].password, "");
+    }
+
+    #[test]
+    fn resolve_dir_portable_then_fallback() {
+        let portable = temp_dir("portable");
+        let fallback = temp_dir("fallback");
+        let (dir, source) = resolve_data_dir(Some(&portable), &fallback);
+        assert_eq!(source, "portable");
+        assert_eq!(dir, portable);
+        // portable 是个文件（不可写为目录）时回退
+        let file_path = fallback.join("a-file");
+        fs::write(&file_path, "x").unwrap();
+        let (dir2, source2) = resolve_data_dir(Some(&file_path), &fallback);
+        assert_eq!(source2, "userData");
+        assert_eq!(dir2, fallback);
+    }
+}
