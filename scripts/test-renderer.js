@@ -19,6 +19,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   let savedAccounts = null;
   let savedGroupOrder = null;
+  let savedExpandedGroups = null;
   let clipboard = '';
   const errors = [];
   const dom = new JSDOM(html, {
@@ -28,8 +29,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     beforeParse(window) {
       const handlers = {
         // 预置分组顺序 Google 在 GitHub 前，验证读取后按保存的顺序显示
-        load_data: async () => ({ accounts: [], groupOrder: ['Google', 'GitHub'], dataPath: 'D:\\2FA\\data.json', source: 'portable', recovered: false, corrupted: false }),
-        save_data: async ({ accounts, groupOrder }) => { savedAccounts = JSON.parse(JSON.stringify(accounts)); savedGroupOrder = JSON.parse(JSON.stringify(groupOrder)); return { ok: true, dataPath: 'D:\\2FA\\data.json', source: 'portable' }; },
+        load_data: async () => ({ accounts: [], groupOrder: ['Google', 'GitHub'], expandedGroups: [], dataPath: 'D:\\2FA\\data.json', source: 'portable', recovered: false, corrupted: false }),
+        save_data: async ({ accounts, groupOrder, expandedGroups }) => { savedAccounts = JSON.parse(JSON.stringify(accounts)); savedGroupOrder = JSON.parse(JSON.stringify(groupOrder)); savedExpandedGroups = JSON.parse(JSON.stringify(expandedGroups)); return { ok: true, dataPath: 'D:\\2FA\\data.json', source: 'portable' }; },
         copy_text: async ({ text }) => { clipboard = text; return { ok: true }; },
         export_json: async () => ({ ok: true, filePath: 'D:\\backup.json' }),
         import_json: async () => ({
@@ -67,6 +68,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(80);
   check('保存到数据层', savedAccounts && savedAccounts.length === 1 && savedAccounts[0].account === 'alice');
   check('分组标题 GitHub', document.body.textContent.includes('GitHub') && document.body.textContent.includes('1 个账号'));
+  check('新增账号后所属分组自动展开', !document.querySelector('.group[data-group="GitHub"]').className.includes('collapsed'));
+  check('展开状态已保存', JSON.stringify(savedExpandedGroups) === JSON.stringify(['GitHub']));
   check('密码默认隐藏', !document.body.innerHTML.includes('secret-pw') || document.body.textContent.includes('••••••••'));
   check('动态码初始占位', document.body.textContent.includes('--- ---') && document.body.textContent.includes('未获取'));
   check('获取动态码按钮存在', !!document.querySelector('[data-action="get-code"]'));
@@ -111,6 +114,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // 分组顺序：按保存的 groupOrder 显示（Google 在 GitHub 前），上移/下移可调整并保存
   const groupNames = () => [...document.querySelectorAll('.group-name')].map((e) => e.textContent);
+  const sectionCollapsed = (name) =>
+    document.querySelector('.group[data-group="' + name + '"]').className.includes('collapsed');
+  check('导入的分组默认收起', sectionCollapsed('Google'));
+  check('此前展开的分组保持展开', !sectionCollapsed('GitHub'));
+  document.querySelector('.group-head[data-group="Google"]').click();
+  await sleep(80);
+  check('点分组头展开', !sectionCollapsed('Google'));
+  check('展开后保存的 expandedGroups 正确',
+    JSON.stringify([...savedExpandedGroups].sort()) === JSON.stringify(['GitHub', 'Google']));
+  document.querySelector('.group-head[data-group="Google"]').click();
+  await sleep(80);
+  check('再点分组头收起', sectionCollapsed('Google'));
+  check('收起后保存的 expandedGroups 正确', JSON.stringify(savedExpandedGroups) === JSON.stringify(['GitHub']));
   check('分组按保存的顺序显示', JSON.stringify(groupNames()) === JSON.stringify(['Google', 'GitHub']));
   check('第一个分组上移禁用', document.querySelector('[data-action="move-group-up"][data-group="Google"]').disabled);
   check('最后一个分组下移禁用', document.querySelector('[data-action="move-group-down"][data-group="GitHub"]').disabled);
@@ -130,7 +146,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const sectionOf = (name) => document.querySelector('.group[data-group="' + name + '"]');
   handleOf('Google').click();
   await sleep(30);
-  check('点拖动手柄不触发分组折叠', !sectionOf('Google').className.includes('collapsed'));
+  check('点拖动手柄不改变折叠状态', sectionOf('Google').className.includes('collapsed'));
   // Pointer Events 自定义拖拽（jsdom 无 PointerEvent，用 MouseEvent 派发同名事件）
   const pointer = (type, el, clientX, clientY) => {
     const ev = new window.MouseEvent(type, {
@@ -198,6 +214,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   document.getElementById('editSaveBtn').click();
   await sleep(80);
   check('未分类分组出现', groupNames().includes('未分类'));
+  check('新增未分类账号后该分组自动展开', !sectionCollapsed('未分类') && savedExpandedGroups.includes('未分类'));
   document.getElementById('sortGroupsBtn').click();
   await sleep(80);
   check('按字母排序未分类放最后',
@@ -235,6 +252,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   search.dispatchEvent(new window.Event('input', { bubbles: true }));
   await sleep(30);
   check('搜索只显示匹配', document.body.textContent.includes('carol') && !document.querySelector('tbody').textContent.includes('alice'));
+  check('搜索时收起分组直接展开显示', !sectionCollapsed('Google'));
   check('搜索状态下拖动手柄禁用',
     document.querySelector('.drag-handle').className.includes('disabled'));
   check('搜索状态下分组上移/下移禁用',
@@ -248,6 +266,42 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(50);
   check('搜索状态下拖动不改变顺序',
     JSON.stringify(savedGroupOrder) === orderBeforeSearchDrag && !document.querySelector('.drag-ghost'));
+  search.value = '';
+  search.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await sleep(30);
+  check('清空搜索后恢复收起状态', sectionCollapsed('Google') && !sectionCollapsed('GitHub'));
+
+  // 重新加载：expandedGroups 里的分组展开，其余默认收起
+  const dom2 = new JSDOM(html, {
+    runScripts: 'dangerously',
+    url: 'file:///app/index.html',
+    pretendToBeVisual: true,
+    beforeParse(window2) {
+      const handlers2 = {
+        load_data: async () => ({
+          accounts: [
+            { id: 'x1', platform: 'GitHub', account: 'alice', password: '', secret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', note: '', createdAt: 1, updatedAt: 1 },
+            { id: 'x2', platform: 'Google', account: 'carol', password: '', secret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', note: '', createdAt: 1, updatedAt: 1 },
+          ],
+          groupOrder: ['Google', 'GitHub'],
+          expandedGroups: ['Google'],
+          dataPath: 'D:\\2FA\\data.json', source: 'portable', recovered: false, corrupted: false,
+        }),
+        save_data: async () => ({ ok: true, dataPath: 'D:\\2FA\\data.json', source: 'portable' }),
+        copy_text: async () => ({ ok: true }),
+        export_json: async () => ({ ok: true }),
+        import_json: async () => ({ ok: false }),
+        app_info: async () => ({ version: '1.0.0', dataPath: 'D:\\2FA\\data.json', source: 'portable' }),
+      };
+      window2.__TAURI__ = { core: { invoke: (cmd, args) => handlers2[cmd](args || {}) } };
+    },
+  });
+  await sleep(150);
+  const doc2 = dom2.window.document;
+  check('重新加载后展开状态恢复',
+    !doc2.querySelector('.group[data-group="Google"]').className.includes('collapsed') &&
+    doc2.querySelector('.group[data-group="GitHub"]').className.includes('collapsed'));
+  dom2.window.close();
 
   check('全程无 JS 报错', errors.length === 0);
   if (errors.length) console.log(errors);

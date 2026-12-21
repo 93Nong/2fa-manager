@@ -99,9 +99,15 @@ mod windows_app {
         state: State<'_, AppState>,
         accounts: Value,
         group_order: Option<Value>,
+        expanded_groups: Option<Value>,
     ) -> Result<SaveResult, String> {
         let (dir, source) = ensure_data_dir(&state);
-        let data_path = store::save_data(&dir, &accounts, group_order.as_ref())?;
+        let data_path = store::save_data(
+            &dir,
+            &accounts,
+            group_order.as_ref(),
+            expanded_groups.as_ref(),
+        )?;
         Ok(SaveResult {
             ok: true,
             data_path: data_path.to_string_lossy().into_owned(),

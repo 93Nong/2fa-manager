@@ -460,7 +460,7 @@ const bridge = window.bridge || (window.__TAURI__ ? (() => {
   const invoke = window.__TAURI__.core.invoke;
   return {
     loadData: () => invoke('load_data'),
-    saveData: (accounts, groupOrder) => invoke('save_data', { accounts, groupOrder }),
+    saveData: (accounts, groupOrder, expandedGroups) => invoke('save_data', { accounts, groupOrder, expandedGroups }),
     copyText: (text) => invoke('copy_text', { text }),
     exportJson: (jsonText) => invoke('export_json', { jsonText }),
     importJson: () => invoke('import_json'),
@@ -476,7 +476,7 @@ let searchText = '';
 let sortAsc = true;
 const revealed = new Set();       // "id:password" / "id:secret"
 const selected = new Set();       // 勾选的账号 id
-const collapsedGroups = new Set();
+let expandedGroups = new Set();   // 已展开的分组名，随 data.json 保存；不在集合里=默认收起
 const fetched = new Map();        // id -> {code, remaining, period, counter, error}
 let quick = null;                 // {parsed, code, remaining, period, counter}
 let editingId = null;
@@ -528,6 +528,9 @@ async function loadAccounts() {
     groupOrder = Array.isArray(result.groupOrder)
       ? result.groupOrder.filter((n) => typeof n === 'string' && n.trim())
       : [];
+    expandedGroups = new Set(Array.isArray(result.expandedGroups)
+      ? result.expandedGroups.filter((n) => typeof n === 'string' && n.trim())
+      : []);
     dataPath = result.dataPath || '';
     $('dataPathLabel').textContent = dataPath + (result.source === 'userData' ? '（exe 同目录不可写，已改存到用户数据目录）' : '');
     if (result.recovered) toast('数据文件已损坏，已从备份 data.json.bak 恢复');
@@ -542,9 +545,10 @@ function persist() {
   if (!bridge) return Promise.resolve();
   const snapshot = accounts.map((a) => ({ ...a }));
   const orderSnapshot = groupOrder.slice();
+  const expandedSnapshot = [...expandedGroups];
   saveChain = saveChain.then(async () => {
     try {
-      const r = await bridge.saveData(snapshot, orderSnapshot);
+      const r = await bridge.saveData(snapshot, orderSnapshot, expandedSnapshot);
       if (r && r.dataPath) {
         dataPath = r.dataPath;
         $('dataPathLabel').textContent = dataPath + (r.source === 'userData' ? '（exe 同目录不可写，已改存到用户数据目录）' : '');
@@ -677,7 +681,7 @@ function render() {
 
   const searching = !!searchText.trim();
   root.innerHTML = groups.map((g, gi) => {
-    const collapsed = collapsedGroups.has(g.name);
+    const collapsed = !searching && !expandedGroups.has(g.name);
     const initial = (g.name.trim()[0] || '?');
     const allChecked = g.rows.every((a) => selected.has(a.id));
     const rows = g.rows.map((a) =>
@@ -873,6 +877,7 @@ async function saveEdit() {
     accounts.push({ id: uid(), platform, account, password, secret, note, createdAt: now, updatedAt: now });
     toast('已添加账号');
   }
+  expandedGroups.add(platform || '未分类');  // 保存后展开所属分组，立刻能看到刚加/改的账号
   closeEdit();
   render();
   await persist();
@@ -997,9 +1002,11 @@ document.addEventListener('click', async (event) => {
   else if (action === 'move-group-down') moveGroup(el.getAttribute('data-group'), 1);
   else if (action === 'toggle-group') {
     if (event.target.closest('input,button,.drag-handle')) return;
+    if (searchText.trim()) return;  // 搜索时一律显示匹配行，不改展开状态
     const name = el.getAttribute('data-group');
-    if (collapsedGroups.has(name)) collapsedGroups.delete(name); else collapsedGroups.add(name);
+    if (expandedGroups.has(name)) expandedGroups.delete(name); else expandedGroups.add(name);
     render();
+    persist();
   }
   else if (action === 'sort') { sortAsc = !sortAsc; render(); }
   else if (action === 'toggle' && a) {
