@@ -124,6 +124,54 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('点下移后分组顺序恢复', JSON.stringify(groupNames()) === JSON.stringify(['Google', 'GitHub']));
   check('下移后保存的 groupOrder 正确', JSON.stringify(savedGroupOrder) === JSON.stringify(['Google', 'GitHub']));
 
+  // 拖动手柄：每个分组头前面有手柄，点手柄不折叠；拖动可自由调整顺序并保存
+  check('每个分组有拖动手柄', document.querySelectorAll('.drag-handle').length === 2);
+  const handleOf = (name) => document.querySelector('.drag-handle[data-group="' + name + '"]');
+  const sectionOf = (name) => document.querySelector('.group[data-group="' + name + '"]');
+  handleOf('Google').click();
+  await sleep(30);
+  check('点拖动手柄不触发分组折叠', !sectionOf('Google').className.includes('collapsed'));
+  const dragEvent = (type, el, clientY) => {
+    const ev = new window.MouseEvent(type, { bubbles: true, cancelable: true, clientY: clientY || 0 });
+    Object.defineProperty(ev, 'dataTransfer', { value: { effectAllowed: '', dropEffect: '', setData() {}, getData() { return ''; } } });
+    el.dispatchEvent(ev);
+  };
+  // 当前顺序 Google、GitHub；把 GitHub 拖到 Google 前面
+  handleOf('GitHub').dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
+  check('按住手柄后分组可拖', sectionOf('GitHub').draggable === true);
+  dragEvent('dragstart', sectionOf('GitHub'));
+  check('拖动中分组半透明标记', sectionOf('GitHub').className.includes('dragging'));
+  dragEvent('dragover', sectionOf('Google'), 0);
+  check('拖到目标上半部显示插入指示', sectionOf('Google').className.includes('drop-before'));
+  dragEvent('drop', sectionOf('Google'), 0);
+  await sleep(80);
+  check('拖放后分组顺序改变', JSON.stringify(groupNames()) === JSON.stringify(['GitHub', 'Google']));
+  check('拖放后保存的 groupOrder 正确', JSON.stringify(savedGroupOrder) === JSON.stringify(['GitHub', 'Google']));
+
+  // 按字母排序：先手动排成 Google、GitHub，点按钮后按首字母恢复并保存
+  document.querySelector('[data-action="move-group-down"][data-group="GitHub"]').click();
+  await sleep(80);
+  check('字母排序前顺序为 Google、GitHub', JSON.stringify(groupNames()) === JSON.stringify(['Google', 'GitHub']));
+  document.getElementById('sortGroupsBtn').click();
+  await sleep(80);
+  check('按字母排序后顺序正确', JSON.stringify(groupNames()) === JSON.stringify(['GitHub', 'Google']));
+  check('按字母排序保存的 groupOrder 正确', JSON.stringify(savedGroupOrder) === JSON.stringify(['GitHub', 'Google']));
+  check('toast 提示已按字母排序', document.getElementById('toast').textContent.includes('已按字母排序'));
+
+  // 未分类分组按字母排序时放最后
+  document.getElementById('addBtn').click();
+  await sleep(30);
+  document.getElementById('fPlatform').value = '';
+  document.getElementById('fAccount').value = 'dave';
+  document.getElementById('editSaveBtn').click();
+  await sleep(80);
+  check('未分类分组出现', groupNames().includes('未分类'));
+  document.getElementById('sortGroupsBtn').click();
+  await sleep(80);
+  check('按字母排序未分类放最后',
+    JSON.stringify(groupNames()) === JSON.stringify(['GitHub', 'Google', '未分类']) &&
+    JSON.stringify(savedGroupOrder) === JSON.stringify(['GitHub', 'Google', '未分类']));
+
   // 弹窗误关：在弹窗内按下（框选文字）拖到遮罩上松开，不应关闭；按下+松开都在遮罩上才关闭
   const mouse = (type, el) => el.dispatchEvent(new window.MouseEvent(type, { bubbles: true }));
   document.getElementById('addBtn').click();
@@ -155,6 +203,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   search.dispatchEvent(new window.Event('input', { bubbles: true }));
   await sleep(30);
   check('搜索只显示匹配', document.body.textContent.includes('carol') && !document.querySelector('tbody').textContent.includes('alice'));
+  check('搜索状态下拖动手柄禁用',
+    document.querySelector('.drag-handle').className.includes('disabled'));
   check('搜索状态下分组上移/下移禁用',
     document.querySelector('[data-action="move-group-up"]').disabled &&
     document.querySelector('[data-action="move-group-down"]').disabled);
