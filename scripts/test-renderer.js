@@ -20,6 +20,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let savedAccounts = null;
   let savedGroupOrder = null;
   let savedExpandedGroups = null;
+  let savedSortMode = null;
   let clipboard = '';
   const errors = [];
   const dom = new JSDOM(html, {
@@ -29,8 +30,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     beforeParse(window) {
       const handlers = {
         // 预置分组顺序 Google 在 GitHub 前，验证读取后按保存的顺序显示
-        load_data: async () => ({ accounts: [], groupOrder: ['Google', 'GitHub'], expandedGroups: [], dataPath: 'D:\\2FA\\data.json', source: 'portable', recovered: false, corrupted: false }),
-        save_data: async ({ accounts, groupOrder, expandedGroups }) => { savedAccounts = JSON.parse(JSON.stringify(accounts)); savedGroupOrder = JSON.parse(JSON.stringify(groupOrder)); savedExpandedGroups = JSON.parse(JSON.stringify(expandedGroups)); return { ok: true, dataPath: 'D:\\2FA\\data.json', source: 'portable' }; },
+        load_data: async () => ({ accounts: [], groupOrder: ['Google', 'GitHub'], expandedGroups: [], sortMode: 'free', dataPath: 'D:\\2FA\\data.json', source: 'portable', recovered: false, corrupted: false }),
+        save_data: async ({ accounts, groupOrder, expandedGroups, sortMode }) => { savedAccounts = JSON.parse(JSON.stringify(accounts)); savedGroupOrder = JSON.parse(JSON.stringify(groupOrder)); savedExpandedGroups = JSON.parse(JSON.stringify(expandedGroups)); savedSortMode = sortMode; return { ok: true, dataPath: 'D:\\2FA\\data.json', source: 'portable' }; },
         copy_text: async ({ text }) => { clipboard = text; return { ok: true }; },
         export_json: async () => ({ ok: true, filePath: 'D:\\backup.json' }),
         import_json: async () => ({
@@ -196,17 +197,42 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(80);
   check('Esc 取消后顺序不变', JSON.stringify(groupNames()) === JSON.stringify(['GitHub', 'Google']));
 
-  // 按字母排序：先手动排成 Google、GitHub，点按钮后按首字母恢复并保存
+  // 双模式切换：自由顺序先手动排成 Google、GitHub，切字母模式只改显示不改 groupOrder
   document.querySelector('[data-action="move-group-down"][data-group="GitHub"]').click();
   await sleep(80);
-  check('字母排序前顺序为 Google、GitHub', JSON.stringify(groupNames()) === JSON.stringify(['Google', 'GitHub']));
-  document.getElementById('sortGroupsBtn').click();
+  check('自由排序顺序为 Google、GitHub', JSON.stringify(groupNames()) === JSON.stringify(['Google', 'GitHub']));
+  check('自由排序按钮高亮', document.getElementById('sortFreeBtn').className.includes('active') &&
+    !document.getElementById('sortAlphaBtn').className.includes('active'));
+  document.getElementById('sortAlphaBtn').click();
   await sleep(80);
-  check('按字母排序后顺序正确', JSON.stringify(groupNames()) === JSON.stringify(['GitHub', 'Google']));
-  check('按字母排序保存的 groupOrder 正确', JSON.stringify(savedGroupOrder) === JSON.stringify(['GitHub', 'Google']));
-  check('toast 提示已按字母排序', document.getElementById('toast').textContent.includes('已按字母排序'));
+  check('字母模式按首字母显示', JSON.stringify(groupNames()) === JSON.stringify(['GitHub', 'Google']));
+  check('字母模式不改变保存的 groupOrder', JSON.stringify(savedGroupOrder) === JSON.stringify(['Google', 'GitHub']));
+  check('字母模式已保存 sortMode', savedSortMode === 'alpha');
+  check('字母排序按钮高亮', document.getElementById('sortAlphaBtn').className.includes('active') &&
+    !document.getElementById('sortFreeBtn').className.includes('active'));
+  check('字母模式拖动手柄禁用并提示',
+    [...document.querySelectorAll('.drag-handle')].every((h) =>
+      h.className.includes('disabled') && h.title.includes('切回自由排序')));
+  check('字母模式上移/下移禁用',
+    [...document.querySelectorAll('[data-action="move-group-up"],[data-action="move-group-down"]')]
+      .every((b) => b.disabled));
+  stubRects();
+  pointer('pointerdown', handleOf('Google'), 10, 130);
+  pointer('pointermove', handleOf('Google'), 10, 20);
+  pointer('pointerup', handleOf('Google'), 10, 20);
+  await sleep(50);
+  check('字母模式拖动无效且顺序不变',
+    JSON.stringify(groupNames()) === JSON.stringify(['GitHub', 'Google']) &&
+    JSON.stringify(savedGroupOrder) === JSON.stringify(['Google', 'GitHub']) &&
+    !document.querySelector('.drag-ghost'));
+  document.getElementById('sortFreeBtn').click();
+  await sleep(80);
+  check('切回自由排序恢复原顺序', JSON.stringify(groupNames()) === JSON.stringify(['Google', 'GitHub']));
+  check('自由模式已保存 sortMode', savedSortMode === 'free');
+  check('切回自由后手柄恢复可用',
+    [...document.querySelectorAll('.drag-handle')].every((h) => !h.className.includes('disabled')));
 
-  // 未分类分组按字母排序时放最后
+  // 未分类：新分组追加自由顺序末尾；字母模式显示时放最后且不改 groupOrder
   document.getElementById('addBtn').click();
   await sleep(30);
   document.getElementById('fPlatform').value = '';
@@ -215,11 +241,31 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(80);
   check('未分类分组出现', groupNames().includes('未分类'));
   check('新增未分类账号后该分组自动展开', !sectionCollapsed('未分类') && savedExpandedGroups.includes('未分类'));
-  document.getElementById('sortGroupsBtn').click();
+  check('新分组排自由顺序末尾',
+    JSON.stringify(groupNames()) === JSON.stringify(['Google', 'GitHub', '未分类']) &&
+    JSON.stringify(savedGroupOrder) === JSON.stringify(['Google', 'GitHub', '未分类']));
+  document.getElementById('sortAlphaBtn').click();
   await sleep(80);
-  check('按字母排序未分类放最后',
+  check('字母模式未分类放最后且 groupOrder 不变',
     JSON.stringify(groupNames()) === JSON.stringify(['GitHub', 'Google', '未分类']) &&
-    JSON.stringify(savedGroupOrder) === JSON.stringify(['GitHub', 'Google', '未分类']));
+    JSON.stringify(savedGroupOrder) === JSON.stringify(['Google', 'GitHub', '未分类']));
+
+  // 字母模式新增分组：按字母位置显示，切回自由排末尾
+  document.getElementById('addBtn').click();
+  await sleep(30);
+  document.getElementById('fPlatform').value = 'Apple';
+  document.getElementById('fAccount').value = 'erin';
+  document.getElementById('editSaveBtn').click();
+  await sleep(80);
+  check('字母模式新分组按字母位置显示',
+    JSON.stringify(groupNames()) === JSON.stringify(['Apple', 'GitHub', 'Google', '未分类']));
+  check('字母模式新增不写乱 groupOrder（新分组追加末尾）',
+    JSON.stringify(savedGroupOrder) === JSON.stringify(['Google', 'GitHub', '未分类', 'Apple']) &&
+    savedSortMode === 'alpha');
+  document.getElementById('sortFreeBtn').click();
+  await sleep(80);
+  check('切回自由新分组在末尾、原顺序恢复',
+    JSON.stringify(groupNames()) === JSON.stringify(['Google', 'GitHub', '未分类', 'Apple']));
 
   // 弹窗误关：在弹窗内按下（框选文字）拖到遮罩上松开，不应关闭；按下+松开都在遮罩上才关闭
   const mouse = (type, el) => el.dispatchEvent(new window.MouseEvent(type, { bubbles: true }));
@@ -285,6 +331,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
           ],
           groupOrder: ['Google', 'GitHub'],
           expandedGroups: ['Google'],
+          sortMode: 'alpha',
           dataPath: 'D:\\2FA\\data.json', source: 'portable', recovered: false, corrupted: false,
         }),
         save_data: async () => ({ ok: true, dataPath: 'D:\\2FA\\data.json', source: 'portable' }),
@@ -301,6 +348,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('重新加载后展开状态恢复',
     !doc2.querySelector('.group[data-group="Google"]').className.includes('collapsed') &&
     doc2.querySelector('.group[data-group="GitHub"]').className.includes('collapsed'));
+  check('重新加载后字母模式恢复（按字母显示、按钮高亮、手柄禁用）',
+    JSON.stringify([...doc2.querySelectorAll('.group-name')].map((e) => e.textContent)) ===
+      JSON.stringify(['GitHub', 'Google']) &&
+    doc2.getElementById('sortAlphaBtn').className.includes('active') &&
+    [...doc2.querySelectorAll('.drag-handle')].every((h) => h.className.includes('disabled')));
   dom2.window.close();
 
   check('全程无 JS 报错', errors.length === 0);
