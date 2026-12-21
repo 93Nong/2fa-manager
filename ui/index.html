@@ -80,7 +80,8 @@
   .avatar{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:15px;color:#14120f;flex:none;text-transform:uppercase}
   .group-name{font-size:15px;font-weight:600}
   .badge{background:var(--green-dark);color:var(--green2);border-radius:20px;padding:1px 10px;font-size:12px}
-  .group-head .chev{margin-left:auto;color:var(--muted);transition:transform .18s;display:flex}
+  .group-move{margin-left:auto;display:flex;gap:2px;flex:none}
+  .group-head .chev{color:var(--muted);transition:transform .18s;display:flex;flex:none}
   .group-head .chev svg{width:18px;height:18px}
   .group.collapsed .chev{transform:rotate(-90deg)}
   .group.collapsed .table-scroll{display:none}
@@ -101,6 +102,8 @@
   .icon-btn:hover{background:var(--panel3);color:var(--text)}
   .icon-btn svg{width:16px;height:16px}
   .icon-btn.danger:hover{background:var(--red-dark);color:#ffb4ab}
+  .icon-btn:disabled{opacity:.3;cursor:not-allowed}
+  .icon-btn:disabled:hover{background:transparent;color:var(--muted)}
   input[type=checkbox]{width:16px;height:16px;accent-color:var(--green);cursor:pointer;vertical-align:middle}
 
   /* 动态码列 */
@@ -295,6 +298,7 @@ const ICON_PATHS = {
   pencil: '<path d="M16.8 4.2a2.3 2.3 0 0 1 3.2 3.2L8.5 19 4 20.2 5.2 15.7 16.8 4.2z"/><path d="M14.5 6.5l3 3"/>',
   trash: '<path d="M4 6.5h16M9.5 6V4.5A1.5 1.5 0 0 1 11 3h2a1.5 1.5 0 0 1 1.5 1.5V6"/><path d="M6.5 6.5l.8 12.2A2 2 0 0 0 9.3 20.5h5.4a2 2 0 0 0 2-1.8l.8-12.2"/><path d="M10 10.5v6M14 10.5v6"/>',
   chevron: '<path d="M6 9.5l6 6 6-6"/>',
+  chevronUp: '<path d="M6 14.5l6-6 6 6"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
   check: '<path d="M4.5 12.5l5 5L19.5 7"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
@@ -441,7 +445,7 @@ const bridge = window.bridge || (window.__TAURI__ ? (() => {
   const invoke = window.__TAURI__.core.invoke;
   return {
     loadData: () => invoke('load_data'),
-    saveData: (accounts) => invoke('save_data', { accounts }),
+    saveData: (accounts, groupOrder) => invoke('save_data', { accounts, groupOrder }),
     copyText: (text) => invoke('copy_text', { text }),
     exportJson: (jsonText) => invoke('export_json', { jsonText }),
     importJson: () => invoke('import_json'),
@@ -449,6 +453,7 @@ const bridge = window.bridge || (window.__TAURI__ ? (() => {
   };
 })() : null);
 let accounts = [];
+let groupOrder = [];              // 用户自定义分组顺序（平台名数组），随 data.json 保存
 let dataPath = '';
 let searchText = '';
 let sortAsc = true;
@@ -503,6 +508,9 @@ async function loadAccounts() {
   try {
     const result = await bridge.loadData();
     accounts = Array.isArray(result.accounts) ? result.accounts : [];
+    groupOrder = Array.isArray(result.groupOrder)
+      ? result.groupOrder.filter((n) => typeof n === 'string' && n.trim())
+      : [];
     dataPath = result.dataPath || '';
     $('dataPathLabel').textContent = dataPath + (result.source === 'userData' ? '（exe 同目录不可写，已改存到用户数据目录）' : '');
     if (result.recovered) toast('数据文件已损坏，已从备份 data.json.bak 恢复');
@@ -516,9 +524,10 @@ let saveChain = Promise.resolve();
 function persist() {
   if (!bridge) return Promise.resolve();
   const snapshot = accounts.map((a) => ({ ...a }));
+  const orderSnapshot = groupOrder.slice();
   saveChain = saveChain.then(async () => {
     try {
-      const r = await bridge.saveData(snapshot);
+      const r = await bridge.saveData(snapshot, orderSnapshot);
       if (r && r.dataPath) {
         dataPath = r.dataPath;
         $('dataPathLabel').textContent = dataPath + (r.source === 'userData' ? '（exe 同目录不可写，已改存到用户数据目录）' : '');
@@ -531,6 +540,35 @@ function persist() {
 }
 
 /* ============ 渲染 ============ */
+/* 分组排序：先按用户保存的 groupOrder；没排过的分组跟在后面按名称排，
+   其中「未分类」若未被用户显式排序则仍放最后。 */
+function compareGroupNames(x, y) {
+  const ix = groupOrder.indexOf(x);
+  const iy = groupOrder.indexOf(y);
+  if (ix !== -1 && iy !== -1) return ix - iy;
+  if (ix !== -1) return -1;
+  if (iy !== -1) return 1;
+  if (x === '未分类') return 1;
+  if (y === '未分类') return -1;
+  return x.localeCompare(y, 'zh-CN');
+}
+/* 全部账号的分组名（不受搜索过滤影响），按当前显示顺序 */
+function allGroupNames() {
+  const names = new Set();
+  for (const a of accounts) names.add((a.platform || '').trim() || '未分类');
+  return [...names].sort(compareGroupNames);
+}
+function moveGroup(name, dir) {
+  if (searchText.trim()) return;
+  const names = allGroupNames();
+  const i = names.indexOf(name);
+  const j = i + dir;
+  if (i === -1 || j < 0 || j >= names.length) return;
+  [names[i], names[j]] = [names[j], names[i]];
+  groupOrder = names;
+  render();
+  persist();
+}
 function groupAccounts() {
   const q = searchText.trim().toLowerCase();
   const filtered = accounts.filter((a) => {
@@ -543,11 +581,7 @@ function groupAccounts() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(a);
   }
-  const names = [...groups.keys()].sort((x, y) => {
-    if (x === '未分类') return 1;
-    if (y === '未分类') return -1;
-    return x.localeCompare(y, 'zh-CN');
-  });
+  const names = [...groups.keys()].sort(compareGroupNames);
   return names.map((name) => {
     const rows = groups.get(name).slice().sort((a, b) =>
       sortAsc ? a.account.localeCompare(b.account, 'zh-CN') : b.account.localeCompare(a.account, 'zh-CN'));
@@ -609,7 +643,8 @@ function render() {
     return;
   }
 
-  root.innerHTML = groups.map((g) => {
+  const searching = !!searchText.trim();
+  root.innerHTML = groups.map((g, gi) => {
     const collapsed = collapsedGroups.has(g.name);
     const initial = (g.name.trim()[0] || '?');
     const allChecked = g.rows.every((a) => selected.has(a.id));
@@ -632,6 +667,14 @@ function render() {
         '<div class="avatar" style="background:' + platformColor(g.name) + '">' + esc(initial) + '</div>' +
         '<span class="group-name">' + esc(g.name) + '</span>' +
         '<span class="badge">' + g.rows.length + ' 个账号</span>' +
+        '<span class="group-move">' +
+          '<button class="icon-btn" data-action="move-group-up" data-group="' + esc(g.name) + '"' +
+            (searching || gi === 0 ? ' disabled' : '') +
+            ' title="' + (searching ? '清空搜索后可调整分组顺序' : '上移分组') + '">' + icon('chevronUp') + '</button>' +
+          '<button class="icon-btn" data-action="move-group-down" data-group="' + esc(g.name) + '"' +
+            (searching || gi === groups.length - 1 ? ' disabled' : '') +
+            ' title="' + (searching ? '清空搜索后可调整分组顺序' : '下移分组') + '">' + icon('chevron') + '</button>' +
+        '</span>' +
         '<span class="chev">' + icon('chevron') + '</span>' +
       '</div>' +
       '<div class="table-scroll"><table><thead><tr>' +
@@ -890,6 +933,21 @@ async function doExport() {
   }
 }
 
+/* 点遮罩关闭弹窗：只有按下和松开（click）都发生在遮罩本身时才关。
+   在弹窗内按住框选文字、拖到弹窗外松开时 click 的 target 是遮罩，
+   只看 click 会误关，所以要记录按下位置。 */
+function bindOverlayClose(overlayId, closeFn) {
+  const overlay = $(overlayId);
+  let downOnOverlay = false;
+  const markDown = (e) => { downOnOverlay = e.target === overlay; };
+  overlay.addEventListener('pointerdown', markDown);
+  overlay.addEventListener('mousedown', markDown);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay && downOnOverlay) closeFn();
+    downOnOverlay = false;
+  });
+}
+
 /* ============ 事件 ============ */
 function findAccount(id) { return accounts.find((a) => a.id === id); }
 
@@ -901,6 +959,8 @@ document.addEventListener('click', async (event) => {
   const a = id ? findAccount(id) : null;
 
   if (action === 'add') openEdit(null);
+  else if (action === 'move-group-up') moveGroup(el.getAttribute('data-group'), -1);
+  else if (action === 'move-group-down') moveGroup(el.getAttribute('data-group'), 1);
   else if (action === 'toggle-group') {
     if (event.target.closest('input,button')) return;
     const name = el.getAttribute('data-group');
@@ -992,7 +1052,7 @@ function init() {
   });
   $('editCancelBtn').addEventListener('click', closeEdit);
   $('editSaveBtn').addEventListener('click', saveEdit);
-  $('editOverlay').addEventListener('click', (e) => { if (e.target === $('editOverlay')) closeEdit(); });
+  bindOverlayClose('editOverlay', closeEdit);
   const eyeToggle = (inputId, btnId) => {
     $(btnId).addEventListener('click', () => {
       const input = $(inputId);
@@ -1005,7 +1065,7 @@ function init() {
   eyeToggle('fSecret', 'fSecretEye');
 
   $('confirmCancelBtn').addEventListener('click', closeConfirm);
-  $('confirmOverlay').addEventListener('click', (e) => { if (e.target === $('confirmOverlay')) closeConfirm(); });
+  bindOverlayClose('confirmOverlay', closeConfirm);
   $('confirmOkBtn').addEventListener('click', async () => {
     const cb = confirmCallback;
     closeConfirm();

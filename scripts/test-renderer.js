@@ -18,6 +18,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
   let savedAccounts = null;
+  let savedGroupOrder = null;
   let clipboard = '';
   const errors = [];
   const dom = new JSDOM(html, {
@@ -26,8 +27,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     pretendToBeVisual: true,
     beforeParse(window) {
       const handlers = {
-        load_data: async () => ({ accounts: [], dataPath: 'D:\\2FA\\data.json', source: 'portable', recovered: false, corrupted: false }),
-        save_data: async ({ accounts }) => { savedAccounts = JSON.parse(JSON.stringify(accounts)); return { ok: true, dataPath: 'D:\\2FA\\data.json', source: 'portable' }; },
+        // 预置分组顺序 Google 在 GitHub 前，验证读取后按保存的顺序显示
+        load_data: async () => ({ accounts: [], groupOrder: ['Google', 'GitHub'], dataPath: 'D:\\2FA\\data.json', source: 'portable', recovered: false, corrupted: false }),
+        save_data: async ({ accounts, groupOrder }) => { savedAccounts = JSON.parse(JSON.stringify(accounts)); savedGroupOrder = JSON.parse(JSON.stringify(groupOrder)); return { ok: true, dataPath: 'D:\\2FA\\data.json', source: 'portable' }; },
         copy_text: async ({ text }) => { clipboard = text; return { ok: true }; },
         export_json: async () => ({ ok: true, filePath: 'D:\\backup.json' }),
         import_json: async () => ({
@@ -107,12 +109,55 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('导入的 Google 分组出现', document.body.textContent.includes('Google'));
   check('accountName 映射为账号', document.body.textContent.includes('carol'));
 
+  // 分组顺序：按保存的 groupOrder 显示（Google 在 GitHub 前），上移/下移可调整并保存
+  const groupNames = () => [...document.querySelectorAll('.group-name')].map((e) => e.textContent);
+  check('分组按保存的顺序显示', JSON.stringify(groupNames()) === JSON.stringify(['Google', 'GitHub']));
+  check('第一个分组上移禁用', document.querySelector('[data-action="move-group-up"][data-group="Google"]').disabled);
+  check('最后一个分组下移禁用', document.querySelector('[data-action="move-group-down"][data-group="GitHub"]').disabled);
+  document.querySelector('[data-action="move-group-up"][data-group="GitHub"]').click();
+  await sleep(80);
+  check('点上移后分组顺序改变', JSON.stringify(groupNames()) === JSON.stringify(['GitHub', 'Google']));
+  check('上移后保存的 groupOrder 正确', JSON.stringify(savedGroupOrder) === JSON.stringify(['GitHub', 'Google']));
+  check('点上移不触发分组折叠', !document.querySelector('.group').className.includes('collapsed'));
+  document.querySelector('[data-action="move-group-down"][data-group="GitHub"]').click();
+  await sleep(80);
+  check('点下移后分组顺序恢复', JSON.stringify(groupNames()) === JSON.stringify(['Google', 'GitHub']));
+  check('下移后保存的 groupOrder 正确', JSON.stringify(savedGroupOrder) === JSON.stringify(['Google', 'GitHub']));
+
+  // 弹窗误关：在弹窗内按下（框选文字）拖到遮罩上松开，不应关闭；按下+松开都在遮罩上才关闭
+  const mouse = (type, el) => el.dispatchEvent(new window.MouseEvent(type, { bubbles: true }));
+  document.getElementById('addBtn').click();
+  await sleep(30);
+  const editOverlay = document.getElementById('editOverlay');
+  check('添加弹窗再次打开', editOverlay.className.includes('show'));
+  mouse('mousedown', document.getElementById('fPlatform'));
+  mouse('click', editOverlay);
+  check('弹窗内按下、遮罩上松开不关闭', editOverlay.className.includes('show'));
+  mouse('mousedown', editOverlay);
+  mouse('click', editOverlay);
+  check('遮罩上按下并松开能关闭', !editOverlay.className.includes('show'));
+
+  // 确认弹窗同样防误关
+  document.querySelector('[data-action="delete"]').click();
+  await sleep(30);
+  const confirmOverlay = document.getElementById('confirmOverlay');
+  check('确认弹窗打开', confirmOverlay.className.includes('show'));
+  mouse('mousedown', document.getElementById('confirmText'));
+  mouse('click', confirmOverlay);
+  check('确认弹窗内按下、遮罩上松开不关闭', confirmOverlay.className.includes('show'));
+  mouse('mousedown', confirmOverlay);
+  mouse('click', confirmOverlay);
+  check('确认弹窗遮罩上按下并松开能关闭', !confirmOverlay.className.includes('show'));
+
   // 搜索
   const search = document.getElementById('searchInput');
   search.value = 'carol';
   search.dispatchEvent(new window.Event('input', { bubbles: true }));
   await sleep(30);
   check('搜索只显示匹配', document.body.textContent.includes('carol') && !document.querySelector('tbody').textContent.includes('alice'));
+  check('搜索状态下分组上移/下移禁用',
+    document.querySelector('[data-action="move-group-up"]').disabled &&
+    document.querySelector('[data-action="move-group-down"]').disabled);
 
   check('全程无 JS 报错', errors.length === 0);
   if (errors.length) console.log(errors);

@@ -3,8 +3,9 @@
 //! - 原子写（临时文件 + 改名），覆盖前把旧 data.json 备份为 data.json.bak
 //!   （仅当旧文件可正常解析时，避免损坏文件冲掉好备份）。
 //! - data.json 损坏时自动从 data.json.bak 恢复；两者都坏则以空列表打开且不覆盖原文件。
-//! - 文件格式：{"version":1,"accounts":[{id,platform,account,password,secret,note,createdAt,updatedAt}]}
-//!   旧版 data.json 拷到新版 exe 旁边即可直接使用。
+//! - 文件格式：{"version":1,"accounts":[{id,platform,account,password,secret,note,createdAt,updatedAt}],"groupOrder":["平台名",...]}
+//!   groupOrder 是用户自定义的分组顺序（可缺省）；旧版 data.json（无此字段或裸数组）
+//!   拷到新版 exe 旁边即可直接使用。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,6 +34,7 @@ pub struct Account {
 #[serde(rename_all = "camelCase")]
 pub struct LoadResult {
     pub accounts: Vec<Account>,
+    pub group_order: Vec<String>,
     pub data_path: String,
     pub recovered: bool,
     pub corrupted: bool,
@@ -120,26 +122,61 @@ pub fn sanitize_accounts(input: &Value) -> Vec<Account> {
     out
 }
 
-pub fn parse_data_text(text: &str) -> Result<Vec<Account>, String> {
+/// 清洗分组顺序：只保留非空字符串、去重、限长（单个名称与条数都封顶）。
+pub fn sanitize_group_order(input: &Value) -> Vec<String> {
+    let arr = match input.as_array() {
+        Some(a) => a,
+        None => return Vec::new(),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for raw in arr {
+        let name = match raw.as_str() {
+            Some(s) => s.trim().chars().take(256).collect::<String>(),
+            None => continue,
+        };
+        if name.is_empty() || out.contains(&name) {
+            continue;
+        }
+        out.push(name);
+        if out.len() >= 1000 {
+            break;
+        }
+    }
+    out
+}
+
+/// 解析 data.json 文本，返回 (账号列表, 分组顺序)。
+/// 旧格式完全兼容：裸数组、或 {"version":1,"accounts":[...]} 无 groupOrder 时顺序为空。
+pub fn parse_data_text(text: &str) -> Result<(Vec<Account>, Vec<String>), String> {
     let parsed: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if parsed.is_array() {
-        return Ok(sanitize_accounts(&parsed));
+        return Ok((sanitize_accounts(&parsed), Vec::new()));
     }
     if let Some(accounts) = parsed.get("accounts") {
         if accounts.is_array() {
-            return Ok(sanitize_accounts(accounts));
+            let group_order = parsed
+                .get("groupOrder")
+                .map(sanitize_group_order)
+                .unwrap_or_default();
+            return Ok((sanitize_accounts(accounts), group_order));
         }
     }
     Err("数据格式不正确".to_string())
 }
 
-fn write_data_file(dir: &Path, accounts: &[Account], keep_backup: bool) -> Result<PathBuf, String> {
+fn write_data_file(
+    dir: &Path,
+    accounts: &[Account],
+    group_order: &[String],
+    keep_backup: bool,
+) -> Result<PathBuf, String> {
     let data_path = dir.join(DATA_FILE);
     let backup_path = dir.join(BACKUP_FILE);
     let tmp_path = dir.join(format!("{}.tmp-{}", DATA_FILE, std::process::id()));
     let payload = serde_json::to_string_pretty(&serde_json::json!({
         "version": 1,
         "accounts": accounts,
+        "groupOrder": group_order,
     }))
     .map_err(|e| e.to_string())?;
 
@@ -174,9 +211,10 @@ pub fn load_data(dir: &Path, source: &str) -> LoadResult {
     let main_exists = data_path.exists();
     if main_exists {
         if let Ok(text) = fs::read_to_string(&data_path) {
-            if let Ok(accounts) = parse_data_text(&text) {
+            if let Ok((accounts, group_order)) = parse_data_text(&text) {
                 return LoadResult {
                     accounts,
+                    group_order,
                     data_path: data_path.to_string_lossy().into_owned(),
                     recovered: false,
                     corrupted: false,
@@ -187,10 +225,11 @@ pub fn load_data(dir: &Path, source: &str) -> LoadResult {
     }
     if backup_path.exists() {
         if let Ok(text) = fs::read_to_string(&backup_path) {
-            if let Ok(accounts) = parse_data_text(&text) {
-                let _ = write_data_file(dir, &accounts, true);
+            if let Ok((accounts, group_order)) = parse_data_text(&text) {
+                let _ = write_data_file(dir, &accounts, &group_order, true);
                 return LoadResult {
                     accounts,
+                    group_order,
                     data_path: data_path.to_string_lossy().into_owned(),
                     recovered: true,
                     corrupted: false,
@@ -201,6 +240,7 @@ pub fn load_data(dir: &Path, source: &str) -> LoadResult {
     }
     LoadResult {
         accounts: Vec::new(),
+        group_order: Vec::new(),
         data_path: data_path.to_string_lossy().into_owned(),
         recovered: false,
         corrupted: main_exists,
@@ -208,9 +248,22 @@ pub fn load_data(dir: &Path, source: &str) -> LoadResult {
     }
 }
 
-pub fn save_data(dir: &Path, accounts_json: &Value) -> Result<PathBuf, String> {
+pub fn save_data(
+    dir: &Path,
+    accounts_json: &Value,
+    group_order_json: Option<&Value>,
+) -> Result<PathBuf, String> {
     let clean = sanitize_accounts(accounts_json);
-    write_data_file(dir, &clean, false)
+    let group_order = match group_order_json {
+        Some(v) => sanitize_group_order(v),
+        // 调用方没传顺序时保留现有文件里的，避免误清用户排好的分组顺序
+        None => fs::read_to_string(dir.join(DATA_FILE))
+            .ok()
+            .and_then(|text| parse_data_text(&text).ok())
+            .map(|(_, order)| order)
+            .unwrap_or_default(),
+    };
+    write_data_file(dir, &clean, &group_order, false)
 }
 
 #[cfg(test)]
@@ -239,7 +292,7 @@ mod tests {
     #[test]
     fn save_and_load_roundtrip_same_format() {
         let dir = temp_dir("roundtrip");
-        let path = save_data(&dir, &sample()).unwrap();
+        let path = save_data(&dir, &sample(), None).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["version"], 1);
@@ -255,9 +308,12 @@ mod tests {
     fn electron_format_array_and_object_both_parse() {
         // Electron 版格式：{version,accounts}；裸数组也兼容
         let obj = r#"{"version":1,"accounts":[{"id":"x","platform":"Google","account":"u","password":"p","secret":"s","note":"n","createdAt":1,"updatedAt":2}]}"#;
-        assert_eq!(parse_data_text(obj).unwrap().len(), 1);
+        let (rows, order) = parse_data_text(obj).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(order.is_empty(), "旧格式无 groupOrder 字段时顺序为空");
         let arr = r#"[{"account":"u2","secret":"s"}]"#;
-        let rows = parse_data_text(arr).unwrap();
+        let (rows, order) = parse_data_text(arr).unwrap();
+        assert!(order.is_empty(), "裸数组旧格式无分组顺序");
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].id.is_empty());
         assert!(parse_data_text("{}").is_err());
@@ -265,11 +321,37 @@ mod tests {
     }
 
     #[test]
+    fn group_order_roundtrip_and_sanitize() {
+        let dir = temp_dir("grouporder");
+        // 保存时带顺序（含重复、空串、非字符串，应被清洗）
+        let order = json!(["Google", "GitHub", "Google", "", 123, " 未分类 "]);
+        let path = save_data(&dir, &sample(), Some(&order)).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["groupOrder"], json!(["Google", "GitHub", "未分类"]));
+        let loaded = load_data(&dir, "portable");
+        assert_eq!(loaded.group_order, vec!["Google", "GitHub", "未分类"]);
+        assert_eq!(loaded.accounts.len(), 2);
+        // 不传顺序保存时保留已有顺序，不误清
+        save_data(&dir, &sample(), None).unwrap();
+        assert_eq!(
+            load_data(&dir, "portable").group_order,
+            vec!["Google", "GitHub", "未分类"]
+        );
+        // 显式传空数组则清空
+        save_data(&dir, &sample(), Some(&json!([]))).unwrap();
+        assert!(load_data(&dir, "portable").group_order.is_empty());
+        // 清洗规则：非数组 -> 空
+        assert!(sanitize_group_order(&json!("nope")).is_empty());
+        assert!(sanitize_group_order(&json!(null)).is_empty());
+    }
+
+    #[test]
     fn backup_created_and_corruption_recovered() {
         let dir = temp_dir("backup");
-        save_data(&dir, &sample()).unwrap();
+        save_data(&dir, &sample(), None).unwrap();
         // 第二次保存应生成 .bak（上一版内容）
-        save_data(&dir, &json!([{"account":"only","secret":"s"}])).unwrap();
+        save_data(&dir, &json!([{"account":"only","secret":"s"}]), None).unwrap();
         assert!(dir.join(BACKUP_FILE).exists());
         // 弄坏 data.json，应从 .bak 恢复出上一版 2 条
         fs::write(dir.join(DATA_FILE), "{broken").unwrap();

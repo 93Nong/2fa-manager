@@ -95,9 +95,13 @@ mod windows_app {
     }
 
     #[tauri::command]
-    fn save_data(state: State<'_, AppState>, accounts: Value) -> Result<SaveResult, String> {
+    fn save_data(
+        state: State<'_, AppState>,
+        accounts: Value,
+        group_order: Option<Value>,
+    ) -> Result<SaveResult, String> {
         let (dir, source) = ensure_data_dir(&state);
-        let data_path = store::save_data(&dir, &accounts)?;
+        let data_path = store::save_data(&dir, &accounts, group_order.as_ref())?;
         Ok(SaveResult {
             ok: true,
             data_path: data_path.to_string_lossy().into_owned(),
