@@ -78,12 +78,15 @@
   .group.dragging{opacity:.45}
   .group.drop-before{box-shadow:inset 0 3px 0 var(--green)}
   .group.drop-after{box-shadow:inset 0 -3px 0 var(--green)}
-  .drag-handle{display:flex;align-items:center;justify-content:center;width:22px;height:34px;margin:0 -6px;flex:none;color:var(--faint);cursor:grab;border-radius:8px}
+  .drag-handle{display:flex;align-items:center;justify-content:center;width:22px;height:34px;margin:0 -6px;flex:none;color:var(--faint);cursor:grab;border-radius:8px;touch-action:none}
   .drag-handle:hover{color:var(--muted);background:var(--panel3)}
   .drag-handle:active{cursor:grabbing}
   .drag-handle.disabled{opacity:.35;cursor:not-allowed}
   .drag-handle.disabled:hover{color:var(--faint);background:transparent}
   .drag-handle svg{width:16px;height:16px}
+  body.dragging-group{user-select:none;-webkit-user-select:none;cursor:grabbing}
+  body.dragging-group *{cursor:grabbing !important}
+  .drag-ghost{position:fixed;z-index:90;pointer-events:none;border:1px solid var(--border);border-radius:var(--radius);box-shadow:0 18px 44px rgba(0,0,0,.55);opacity:.96}
   .group-head{display:flex;align-items:center;gap:12px;padding:13px 18px;cursor:pointer;user-select:none;background:linear-gradient(180deg,var(--panel2),var(--panel))}
   .group-head:hover{background:var(--panel3)}
   .avatar{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:15px;color:#14120f;flex:none;text-transform:uppercase}
@@ -466,8 +469,8 @@ const bridge = window.bridge || (window.__TAURI__ ? (() => {
 })() : null);
 let accounts = [];
 let groupOrder = [];              // 用户自定义分组顺序（平台名数组），随 data.json 保存
-let dragGroupName = null;         // 正在拖动的分组名
-let dropTarget = null;            // {name, after} 拖动时的落点
+let dragGroupName = null;         // 正在拖动的分组名（拖动期间禁止动态码刷新重渲染）
+let groupDrag = null;             // Pointer Events 自定义拖拽状态
 let dataPath = '';
 let searchText = '';
 let sortAsc = true;
@@ -1048,68 +1051,103 @@ document.addEventListener('change', (event) => {
 });
 
 
-/* ============ 分组拖动排序（按住分组头的手柄拖整个分组） ============ */
+/* ============ 分组拖动排序（Pointer Events 自定义拖拽） ============
+   不用 HTML5 drag-and-drop：Tauri/WebView2 会拦截原生拖放事件，
+   且 mousedown 后才设 draggable 很脆弱。改用 pointerdown/move/up
+   自己跟踪，浮动影子跟随指针，松手按指示位置重排并保存。 */
 function clearDropIndicators() {
   document.querySelectorAll('.group.drop-before,.group.drop-after')
     .forEach((el) => el.classList.remove('drop-before', 'drop-after'));
 }
-function endGroupDrag() {
+function cleanupGroupDrag() {
+  if (groupDrag && groupDrag.ghost) groupDrag.ghost.remove();
+  groupDrag = null;
   dragGroupName = null;
-  dropTarget = null;
   clearDropIndicators();
+  document.body.classList.remove('dragging-group');
   document.querySelectorAll('.group.dragging').forEach((el) => el.classList.remove('dragging'));
-  document.querySelectorAll('.group[draggable="true"]').forEach((el) => { el.draggable = false; });
+}
+function updateDropTarget(clientY) {
+  const sections = [...document.querySelectorAll('.group[data-group]')];
+  clearDropIndicators();
+  if (!groupDrag || sections.length === 0) { if (groupDrag) groupDrag.dropTarget = null; return; }
+  let target = null;
+  for (const section of sections) {
+    const rect = section.getBoundingClientRect();
+    if (clientY < rect.top) { target = { section, after: false }; break; }
+    if (clientY <= rect.bottom) {
+      target = { section, after: clientY > rect.top + rect.height / 2 };
+      break;
+    }
+  }
+  if (!target) target = { section: sections[sections.length - 1], after: true };
+  const name = target.section.getAttribute('data-group');
+  if (name === groupDrag.name) { groupDrag.dropTarget = null; return; }
+  groupDrag.dropTarget = { name, after: target.after };
+  target.section.classList.add(target.after ? 'drop-after' : 'drop-before');
 }
 function bindGroupDrag() {
-  // 只有按住手柄才让整个分组可拖，避免影响框选文字和点击
-  document.addEventListener('mousedown', (e) => {
+  document.addEventListener('pointerdown', (e) => {
+    if (groupDrag) return;
+    if (e.button !== undefined && e.button !== 0) return;
     const handle = e.target.closest ? e.target.closest('.drag-handle') : null;
     if (!handle || handle.classList.contains('disabled') || searchText.trim()) return;
     const section = handle.closest('.group');
-    if (section) section.draggable = true;
-  });
-  document.addEventListener('mouseup', () => {
-    if (!dragGroupName) {
-      document.querySelectorAll('.group[draggable="true"]').forEach((el) => { el.draggable = false; });
-    }
-  });
-  document.addEventListener('dragstart', (e) => {
-    const section = e.target.closest ? e.target.closest('.group') : null;
-    if (!section || searchText.trim()) { e.preventDefault(); return; }
-    dragGroupName = section.getAttribute('data-group');
-    dropTarget = null;
-    section.classList.add('dragging');
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
-      try { e.dataTransfer.setData('text/plain', dragGroupName); } catch (_) {}
-    }
-  });
-  document.addEventListener('dragover', (e) => {
-    if (!dragGroupName) return;
-    const section = e.target.closest ? e.target.closest('.group') : null;
     if (!section) return;
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-    const name = section.getAttribute('data-group');
-    clearDropIndicators();
-    if (name === dragGroupName) { dropTarget = null; return; }
     const rect = section.getBoundingClientRect();
-    const after = e.clientY > rect.top + rect.height / 2;
-    dropTarget = { name, after };
-    section.classList.add(after ? 'drop-after' : 'drop-before');
-  });
-  document.addEventListener('dragleave', (e) => {
-    const section = e.target.closest ? e.target.closest('.group') : null;
-    if (section && !(e.relatedTarget && section.contains(e.relatedTarget))) {
-      section.classList.remove('drop-before', 'drop-after');
+    groupDrag = {
+      name: section.getAttribute('data-group'),
+      pointerId: e.pointerId,
+      startX: e.clientX, startY: e.clientY,
+      offsetX: e.clientX - rect.left, offsetY: e.clientY - rect.top,
+      width: rect.width,
+      section, handle, ghost: null, active: false, dropTarget: null,
+    };
+    dragGroupName = groupDrag.name;
+    if (typeof handle.setPointerCapture === 'function' && e.pointerId !== undefined) {
+      try { handle.setPointerCapture(e.pointerId); } catch (_) {}
     }
   });
-  document.addEventListener('drop', (e) => {
-    if (!dragGroupName) return;
+  document.addEventListener('pointermove', (e) => {
+    if (!groupDrag) return;
+    if (groupDrag.pointerId !== undefined && e.pointerId !== undefined &&
+        e.pointerId !== groupDrag.pointerId) return;
+    if (!groupDrag.active) {
+      const dx = e.clientX - groupDrag.startX;
+      const dy = e.clientY - groupDrag.startY;
+      if (dx * dx + dy * dy < 16) return;   // 移动约 4px 才进入拖动状态
+      groupDrag.active = true;
+      groupDrag.section.classList.add('dragging');
+      document.body.classList.add('dragging-group');
+      const head = groupDrag.section.querySelector('.group-head');
+      if (head) {
+        const ghost = head.cloneNode(true);
+        ghost.classList.add('drag-ghost');
+        ghost.removeAttribute('data-action');
+        ghost.style.width = groupDrag.width + 'px';
+        document.body.appendChild(ghost);
+        groupDrag.ghost = ghost;
+      }
+    }
     e.preventDefault();
-    const dragged = dragGroupName;
-    const target = dropTarget;
-    endGroupDrag();
+    if (groupDrag.ghost) {
+      groupDrag.ghost.style.left = (e.clientX - groupDrag.offsetX) + 'px';
+      groupDrag.ghost.style.top = (e.clientY - groupDrag.offsetY) + 'px';
+    }
+    // 拖到窗口上下边缘时自动滚动，方便拖到列表外的位置
+    try {
+      if (e.clientY < 60) window.scrollBy(0, -14);
+      else if (e.clientY > window.innerHeight - 60) window.scrollBy(0, 14);
+    } catch (_) {}
+    updateDropTarget(e.clientY);
+  });
+  document.addEventListener('pointerup', (e) => {
+    if (!groupDrag) return;
+    if (groupDrag.pointerId !== undefined && e.pointerId !== undefined &&
+        e.pointerId !== groupDrag.pointerId) return;
+    const dragged = groupDrag.name;
+    const target = groupDrag.active ? groupDrag.dropTarget : null;
+    cleanupGroupDrag();
     if (!target || target.name === dragged) return;
     const names = allGroupNames().filter((n) => n !== dragged);
     const at = names.indexOf(target.name);
@@ -1119,7 +1157,12 @@ function bindGroupDrag() {
     render();
     persist();
   });
-  document.addEventListener('dragend', endGroupDrag);
+  document.addEventListener('pointercancel', () => { if (groupDrag) cleanupGroupDrag(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && groupDrag) cleanupGroupDrag();
+  });
+  // 拖动期间阻止原生拖放/文本拖选抢事件
+  document.addEventListener('dragstart', (e) => { if (groupDrag) e.preventDefault(); });
 }
 
 function init() {

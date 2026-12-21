@@ -131,22 +131,54 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   handleOf('Google').click();
   await sleep(30);
   check('点拖动手柄不触发分组折叠', !sectionOf('Google').className.includes('collapsed'));
-  const dragEvent = (type, el, clientY) => {
-    const ev = new window.MouseEvent(type, { bubbles: true, cancelable: true, clientY: clientY || 0 });
-    Object.defineProperty(ev, 'dataTransfer', { value: { effectAllowed: '', dropEffect: '', setData() {}, getData() { return ''; } } });
+  // Pointer Events 自定义拖拽（jsdom 无 PointerEvent，用 MouseEvent 派发同名事件）
+  const pointer = (type, el, clientX, clientY) => {
+    const ev = new window.MouseEvent(type, {
+      bubbles: true, cancelable: true, button: 0,
+      clientX: clientX || 0, clientY: clientY || 0,
+    });
+    Object.defineProperty(ev, 'pointerId', { value: 1 });
     el.dispatchEvent(ev);
   };
+  // jsdom 无布局，给分组桩上矩形：按当前顺序每组高 100、间隔 20
+  const stubRects = () => {
+    groupNames().forEach((name, i) => {
+      const top = i * 120;
+      sectionOf(name).getBoundingClientRect = () => ({
+        top, bottom: top + 100, height: 100, left: 0, right: 800, width: 800,
+      });
+    });
+  };
   // 当前顺序 Google、GitHub；把 GitHub 拖到 Google 前面
-  handleOf('GitHub').dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
-  check('按住手柄后分组可拖', sectionOf('GitHub').draggable === true);
-  dragEvent('dragstart', sectionOf('GitHub'));
+  stubRects();
+  pointer('pointerdown', handleOf('GitHub'), 10, 130);
+  pointer('pointermove', handleOf('GitHub'), 10, 20);
   check('拖动中分组半透明标记', sectionOf('GitHub').className.includes('dragging'));
-  dragEvent('dragover', sectionOf('Google'), 0);
+  check('拖动中浮动影子跟随', !!document.querySelector('.drag-ghost'));
   check('拖到目标上半部显示插入指示', sectionOf('Google').className.includes('drop-before'));
-  dragEvent('drop', sectionOf('Google'), 0);
+  pointer('pointerup', handleOf('GitHub'), 10, 20);
   await sleep(80);
   check('拖放后分组顺序改变', JSON.stringify(groupNames()) === JSON.stringify(['GitHub', 'Google']));
   check('拖放后保存的 groupOrder 正确', JSON.stringify(savedGroupOrder) === JSON.stringify(['GitHub', 'Google']));
+  check('拖放后影子已移除', !document.querySelector('.drag-ghost'));
+  // pointercancel 取消拖动：顺序不变
+  stubRects();
+  pointer('pointerdown', handleOf('Google'), 10, 130);
+  pointer('pointermove', handleOf('Google'), 10, 20);
+  check('取消前插入指示已显示', sectionOf('GitHub').className.includes('drop-before'));
+  pointer('pointercancel', handleOf('Google'), 10, 20);
+  await sleep(80);
+  check('pointercancel 后顺序不变', JSON.stringify(groupNames()) === JSON.stringify(['GitHub', 'Google']));
+  check('pointercancel 后影子与指示已清理',
+    !document.querySelector('.drag-ghost') && !document.querySelector('.drop-before,.drop-after'));
+  // Esc 取消拖动：顺序不变
+  stubRects();
+  pointer('pointerdown', handleOf('Google'), 10, 130);
+  pointer('pointermove', handleOf('Google'), 10, 20);
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  pointer('pointerup', handleOf('Google'), 10, 20);
+  await sleep(80);
+  check('Esc 取消后顺序不变', JSON.stringify(groupNames()) === JSON.stringify(['GitHub', 'Google']));
 
   // 按字母排序：先手动排成 Google、GitHub，点按钮后按首字母恢复并保存
   document.querySelector('[data-action="move-group-down"][data-group="GitHub"]').click();
@@ -208,6 +240,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('搜索状态下分组上移/下移禁用',
     document.querySelector('[data-action="move-group-up"]').disabled &&
     document.querySelector('[data-action="move-group-down"]').disabled);
+  const orderBeforeSearchDrag = JSON.stringify(savedGroupOrder);
+  const searchHandle = document.querySelector('.drag-handle');
+  pointer('pointerdown', searchHandle, 10, 10);
+  pointer('pointermove', searchHandle, 10, 200);
+  pointer('pointerup', searchHandle, 10, 200);
+  await sleep(50);
+  check('搜索状态下拖动不改变顺序',
+    JSON.stringify(savedGroupOrder) === orderBeforeSearchDrag && !document.querySelector('.drag-ghost'));
 
   check('全程无 JS 报错', errors.length === 0);
   if (errors.length) console.log(errors);
